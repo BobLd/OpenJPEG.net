@@ -67,6 +67,17 @@ namespace OpenJpeg.Internal
         uint _numnodes;
         TagNode[] nodes;
 
+        // Per-thread reusable traversal stack. Decode/Encode are non-recursive
+        // and consume the stack fully on exit, so a single buffer per thread
+        // is safe and turns millions of new TagNode[31] allocations into one.
+        // Size 31 matches the historical fixed allocation (max tree depth).
+        [ThreadStatic] private static TagNode[]? _tlsTraversalStack;
+
+        private static TagNode[] GetTraversalStack()
+        {
+            return _tlsTraversalStack ??= new TagNode[31];
+        }
+
         #endregion
 
         #region Init
@@ -296,7 +307,7 @@ namespace OpenJpeg.Internal
         /// <remarks>2.5.1 - opj_tgt_encode</remarks>
         internal void Encode(WBIO bio, int leafno, uint threshold)
         {
-            var stk = new TagNode[31];
+            var stk = GetTraversalStack();
 
             //C# Setting it to -1 so that we can detect
             //   that it hasn't moved. Org. impl does a
@@ -348,7 +359,7 @@ namespace OpenJpeg.Internal
         //2.5
         internal bool Decode(BIO bio, uint leafno, uint threshold)
         {
-            var stk = new TagNode[31];
+            var stk = GetTraversalStack();
             int stk_pos = -1;
 
             //Builds a list that goes from "great grandparent"

@@ -80,7 +80,7 @@ namespace OpenJpeg
         /// <summary>
         /// Image components
         /// </summary>
-        internal ImageComp[] comps;
+        internal ImageComp[]? comps;
 
         /// <summary>
         /// Restricted' ICC profile
@@ -369,7 +369,10 @@ namespace OpenJpeg
             for (int compno = 0; compno < comps.Length; compno++)
             {
                 var comp = (ImageComp) src.comps[compno].Clone();
+                // Clone is shallow: clear data and pooled flag so we don't share
+                // ownership of the source's pooled buffer.
                 comp.data = null;
+                comp.dataIsPooled = false;
                 comps[compno] = comp;
             }
 
@@ -468,6 +471,21 @@ namespace OpenJpeg
             }
 
             return ms;
+        }
+
+        /// <summary>
+        /// Returns any ArrayPool-rented component buffers back to the shared pool
+        /// and clears the references. Call this once the image data is no longer
+        /// needed (typically after consuming via <see cref="ToMemoryStream"/>).
+        /// Safe to call multiple times.
+        /// </summary>
+        public void ReleasePooledBuffers()
+        {
+            if (comps is null) return;
+            for (int c = 0; c < comps.Length; c++)
+            {
+                comps[c]?.ReleaseData();
+            }
         }
 
         /// <summary>

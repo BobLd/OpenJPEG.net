@@ -458,175 +458,182 @@ namespace OpenJpeg.Internal
             }
             data_size = MaxResolution(tr_ar, (int)numres);
             // overflow check
-            // C# 
+            // C#
             if (data_size > (Constants.SIZE_MAX / NB_ELTS_V8 * (sizeof(float))))
             {
                 return false;
             }
-            h.wavelet = new float[data_size * NB_ELTS_V8];
+            h.wavelet = Pools.Float.Rent((int)(data_size * NB_ELTS_V8));
             v.wavelet = h.wavelet;
-
-            for (uint resno = 1; resno < numres; resno++)
+            try
             {
-                uint i, j;
-                /* Window of interest subband-based coordinates */
-                uint win_ll_x0, win_ll_y0, win_ll_x1, win_ll_y1;
-                uint win_hl_x0, win_hl_x1;
-                uint win_lh_y0, win_lh_y1;
-                /* Window of interest tile-resolution-based coordinates */
-                uint win_tr_x0, win_tr_x1, win_tr_y0, win_tr_y1;
-                /* Tile-resolution subband-based coordinates */
-                uint tr_ll_x0, tr_ll_y0, tr_hl_x0, tr_lh_y0;
 
-                tr = tr_ar[++tr_pos];
-
-                h.sn = (int)rw;
-                v.sn = (int)rh;
-
-                rw = (uint)(tr.x1 - tr.x0);
-                rh = (uint)(tr.y1 - tr.y0);
-
-                h.dn = (int)(rw - (uint)h.sn);
-                h.cas = tr.x0 % 2;
-
-                v.dn = (int)(rh - (uint)v.sn);
-                v.cas = tr.y0 % 2;
-
-                // Get the subband coordinates for the window of interest
-                // LL band
-                GetBandCoordinates(tilec, resno, 0,
-                                   win_tcx0, win_tcy0, win_tcx1, win_tcy1,
-                                   out win_ll_x0, out win_ll_y0,
-                                   out win_ll_x1, out win_ll_y1);
-
-                // HL band
-                GetBandCoordinates(tilec, resno, 1,
-                                   win_tcx0, win_tcy0, win_tcx1, win_tcy1,
-                                   out win_hl_x0, out _, out win_hl_x1, out _);
-
-                /* LH band */
-                GetBandCoordinates(tilec, resno, 2,
-                                   win_tcx0, win_tcy0, win_tcx1, win_tcy1,
-                                   out _, out win_lh_y0, out _, out win_lh_y1);
-
-                /* Beware: band index for non-LL0 resolution are 0=HL, 1=LH and 2=HH */
-                tr_ll_x0 = (uint)tr.bands[1].x0;
-                tr_ll_y0 = (uint)tr.bands[0].y0;
-                tr_hl_x0 = (uint)tr.bands[0].x0;
-                tr_lh_y0 = (uint)tr.bands[1].y0;
-
-                /* Subtract the origin of the bands for this tile, to the subwindow */
-                /* of interest band coordinates, so as to get them relative to the */
-                /* tile */
-                win_ll_x0 = MyMath.uint_subs(win_ll_x0, tr_ll_x0);
-                win_ll_y0 = MyMath.uint_subs(win_ll_y0, tr_ll_y0);
-                win_ll_x1 = MyMath.uint_subs(win_ll_x1, tr_ll_x0);
-                win_ll_y1 = MyMath.uint_subs(win_ll_y1, tr_ll_y0);
-                win_hl_x0 = MyMath.uint_subs(win_hl_x0, tr_hl_x0);
-                win_hl_x1 = MyMath.uint_subs(win_hl_x1, tr_hl_x0);
-                win_lh_y0 = MyMath.uint_subs(win_lh_y0, tr_lh_y0);
-                win_lh_y1 = MyMath.uint_subs(win_lh_y1, tr_lh_y0);
-
-                SegmentGrow(filter_width, (uint)h.sn, ref win_ll_x0, ref win_ll_x1);
-                SegmentGrow(filter_width, (uint)h.dn, ref win_hl_x0, ref win_hl_x1);
-
-                SegmentGrow(filter_width, (uint)v.sn, ref win_ll_y0, ref win_ll_y1);
-                SegmentGrow(filter_width, (uint)v.dn, ref win_lh_y0, ref win_lh_y1);
-
-                /* Compute the tile-resolution-based coordinates for the window of interest */
-                if (h.cas == 0)
+                for (uint resno = 1; resno < numres; resno++)
                 {
-                    win_tr_x0 = Math.Min(2 * win_ll_x0, 2 * win_hl_x0 + 1);
-                    win_tr_x1 = Math.Min(Math.Max(2 * win_ll_x1, 2 * win_hl_x1 + 1), rw);
-                }
-                else
-                {
-                    win_tr_x0 = Math.Min(2 * win_hl_x0, 2 * win_ll_x0 + 1);
-                    win_tr_x1 = Math.Min(Math.Max(2 * win_hl_x1, 2 * win_ll_x1 + 1), rw);
-                }
+                    uint i, j;
+                    /* Window of interest subband-based coordinates */
+                    uint win_ll_x0, win_ll_y0, win_ll_x1, win_ll_y1;
+                    uint win_hl_x0, win_hl_x1;
+                    uint win_lh_y0, win_lh_y1;
+                    /* Window of interest tile-resolution-based coordinates */
+                    uint win_tr_x0, win_tr_x1, win_tr_y0, win_tr_y1;
+                    /* Tile-resolution subband-based coordinates */
+                    uint tr_ll_x0, tr_ll_y0, tr_hl_x0, tr_lh_y0;
 
-                if (v.cas == 0)
-                {
-                    win_tr_y0 = Math.Min(2 * win_ll_y0, 2 * win_lh_y0 + 1);
-                    win_tr_y1 = Math.Min(Math.Max(2 * win_ll_y1, 2 * win_lh_y1 + 1), rh);
-                }
-                else
-                {
-                    win_tr_y0 = Math.Min(2 * win_lh_y0, 2 * win_ll_y0 + 1);
-                    win_tr_y1 = Math.Min(Math.Max(2 * win_lh_y1, 2 * win_ll_y1 + 1), rh);
-                }
+                    tr = tr_ar[++tr_pos];
 
-                h.win_l_x0 = win_ll_x0;
-                h.win_l_x1 = win_ll_x1;
-                h.win_h_x0 = win_hl_x0;
-                h.win_h_x1 = win_hl_x1;
-                for (j = 0; j + (NB_ELTS_V8 - 1) < rh; j += NB_ELTS_V8)
-                {
-                    if ((j + (NB_ELTS_V8 - 1) >= win_ll_y0 && j < win_ll_y1) ||
-                            (j + (NB_ELTS_V8 - 1) >= win_lh_y0 + (uint)v.sn &&
-                            j < win_lh_y1 + (uint)v.sn))
+                    h.sn = (int)rw;
+                    v.sn = (int)rh;
+
+                    rw = (uint)(tr.x1 - tr.x0);
+                    rh = (uint)(tr.y1 - tr.y0);
+
+                    h.dn = (int)(rw - (uint)h.sn);
+                    h.cas = tr.x0 % 2;
+
+                    v.dn = (int)(rh - (uint)v.sn);
+                    v.cas = tr.y0 % 2;
+
+                    // Get the subband coordinates for the window of interest
+                    // LL band
+                    GetBandCoordinates(tilec, resno, 0,
+                                       win_tcx0, win_tcy0, win_tcx1, win_tcy1,
+                                       out win_ll_x0, out win_ll_y0,
+                                       out win_ll_x1, out win_ll_y1);
+
+                    // HL band
+                    GetBandCoordinates(tilec, resno, 1,
+                                       win_tcx0, win_tcy0, win_tcx1, win_tcy1,
+                                       out win_hl_x0, out _, out win_hl_x1, out _);
+
+                    /* LH band */
+                    GetBandCoordinates(tilec, resno, 2,
+                                       win_tcx0, win_tcy0, win_tcx1, win_tcy1,
+                                       out _, out win_lh_y0, out _, out win_lh_y1);
+
+                    /* Beware: band index for non-LL0 resolution are 0=HL, 1=LH and 2=HH */
+                    tr_ll_x0 = (uint)tr.bands[1].x0;
+                    tr_ll_y0 = (uint)tr.bands[0].y0;
+                    tr_hl_x0 = (uint)tr.bands[0].x0;
+                    tr_lh_y0 = (uint)tr.bands[1].y0;
+
+                    /* Subtract the origin of the bands for this tile, to the subwindow */
+                    /* of interest band coordinates, so as to get them relative to the */
+                    /* tile */
+                    win_ll_x0 = MyMath.uint_subs(win_ll_x0, tr_ll_x0);
+                    win_ll_y0 = MyMath.uint_subs(win_ll_y0, tr_ll_y0);
+                    win_ll_x1 = MyMath.uint_subs(win_ll_x1, tr_ll_x0);
+                    win_ll_y1 = MyMath.uint_subs(win_ll_y1, tr_ll_y0);
+                    win_hl_x0 = MyMath.uint_subs(win_hl_x0, tr_hl_x0);
+                    win_hl_x1 = MyMath.uint_subs(win_hl_x1, tr_hl_x0);
+                    win_lh_y0 = MyMath.uint_subs(win_lh_y0, tr_lh_y0);
+                    win_lh_y1 = MyMath.uint_subs(win_lh_y1, tr_lh_y0);
+
+                    SegmentGrow(filter_width, (uint)h.sn, ref win_ll_x0, ref win_ll_x1);
+                    SegmentGrow(filter_width, (uint)h.dn, ref win_hl_x0, ref win_hl_x1);
+
+                    SegmentGrow(filter_width, (uint)v.sn, ref win_ll_y0, ref win_ll_y1);
+                    SegmentGrow(filter_width, (uint)v.dn, ref win_lh_y0, ref win_lh_y1);
+
+                    /* Compute the tile-resolution-based coordinates for the window of interest */
+                    if (h.cas == 0)
                     {
-                        v8dwt_interleave_partial_h(h, sa, j, Math.Min(NB_ELTS_V8, rh - j));
+                        win_tr_x0 = Math.Min(2 * win_ll_x0, 2 * win_hl_x0 + 1);
+                        win_tr_x1 = Math.Min(Math.Max(2 * win_ll_x1, 2 * win_hl_x1 + 1), rw);
+                    }
+                    else
+                    {
+                        win_tr_x0 = Math.Min(2 * win_hl_x0, 2 * win_ll_x0 + 1);
+                        win_tr_x1 = Math.Min(Math.Max(2 * win_hl_x1, 2 * win_ll_x1 + 1), rw);
+                    }
+
+                    if (v.cas == 0)
+                    {
+                        win_tr_y0 = Math.Min(2 * win_ll_y0, 2 * win_lh_y0 + 1);
+                        win_tr_y1 = Math.Min(Math.Max(2 * win_ll_y1, 2 * win_lh_y1 + 1), rh);
+                    }
+                    else
+                    {
+                        win_tr_y0 = Math.Min(2 * win_lh_y0, 2 * win_ll_y0 + 1);
+                        win_tr_y1 = Math.Min(Math.Max(2 * win_lh_y1, 2 * win_ll_y1 + 1), rh);
+                    }
+
+                    h.win_l_x0 = win_ll_x0;
+                    h.win_l_x1 = win_ll_x1;
+                    h.win_h_x0 = win_hl_x0;
+                    h.win_h_x1 = win_hl_x1;
+                    for (j = 0; j + (NB_ELTS_V8 - 1) < rh; j += NB_ELTS_V8)
+                    {
+                        if ((j + (NB_ELTS_V8 - 1) >= win_ll_y0 && j < win_ll_y1) ||
+                                (j + (NB_ELTS_V8 - 1) >= win_lh_y0 + (uint)v.sn &&
+                                j < win_lh_y1 + (uint)v.sn))
+                        {
+                            v8dwt_interleave_partial_h(h, sa, j, Math.Min(NB_ELTS_V8, rh - j));
+                            v8dwt_decode(h);
+                            if (!sa.write(win_tr_x0, j,
+                                          win_tr_x1, j + NB_ELTS_V8,
+                                          h.wavelet, (int)win_tr_x0 * NB_ELTS_V8, //C# Wavlet indexing, therefore mul with NB_ELTS_V8
+                                          NB_ELTS_V8, 1, true))
+                            {
+                                return false;
+                            }
+                        }
+                    }
+
+                    if (j < rh &&
+                        ((j + (NB_ELTS_V8 - 1) >= win_ll_y0 && j < win_ll_y1) ||
+                         (j + (NB_ELTS_V8 - 1) >= win_lh_y0 + (uint)v.sn &&
+                          j < win_lh_y1 + (uint)v.sn)))
+                    {
+                        v8dwt_interleave_partial_h(h, sa, j, rh - j);
                         v8dwt_decode(h);
                         if (!sa.write(win_tr_x0, j,
-                                      win_tr_x1, j + NB_ELTS_V8,
-                                      h.wavelet, (int)win_tr_x0 * NB_ELTS_V8, //C# Wavlet indexing, therefore mul with NB_ELTS_V8
+                                      win_tr_x1, rh,
+                                      h.wavelet, (int)win_tr_x0 * NB_ELTS_V8,
                                       NB_ELTS_V8, 1, true))
+                        {
+                            return false;
+                        }
+                    }
+
+                    v.win_l_x0 = win_ll_y0;
+                    v.win_l_x1 = win_ll_y1;
+                    v.win_h_x0 = win_lh_y0;
+                    v.win_h_x1 = win_lh_y1;
+                    for (j = win_tr_x0; j < win_tr_x1; j += NB_ELTS_V8)
+                    {
+                        uint nb_elts = Math.Min(NB_ELTS_V8, win_tr_x1 - j);
+
+                        v8dwt_interleave_partial_v(v, sa, j, nb_elts);
+                        v8dwt_decode(v);
+                        if (!sa.write(j, win_tr_y0,
+                                      j + nb_elts, win_tr_y1,
+                                      v.wavelet, (int)win_tr_y0 * NB_ELTS_V8,
+                                      1, NB_ELTS_V8, true))
                         {
                             return false;
                         }
                     }
                 }
 
-                if (j < rh &&
-                    ((j + (NB_ELTS_V8 - 1) >= win_ll_y0 && j < win_ll_y1) ||
-                     (j + (NB_ELTS_V8 - 1) >= win_lh_y0 + (uint)v.sn &&
-                      j < win_lh_y1 + (uint)v.sn)))
                 {
-                    v8dwt_interleave_partial_h(h, sa, j, rh - j);
-                    v8dwt_decode(h);
-                    if (!sa.write(win_tr_x0, j,
-                                  win_tr_x1, rh,
-                                  h.wavelet, (int)win_tr_x0 * NB_ELTS_V8,
-                                  NB_ELTS_V8, 1, true))
-                    {
-                        return false;
-                    }
+                    bool ret = sa.read(
+                                   tr_max.win_x0 - (uint)tr_max.x0,
+                                   tr_max.win_y0 - (uint)tr_max.y0,
+                                   tr_max.win_x1 - (uint)tr_max.x0,
+                                   tr_max.win_y1 - (uint)tr_max.y0,
+                                   tilec.data_win, 0,
+                                   1, tr_max.win_x1 - tr_max.win_x0,
+                                   true);
+                    Debug.Assert(ret);
                 }
 
-                v.win_l_x0 = win_ll_y0;
-                v.win_l_x1 = win_ll_y1;
-                v.win_h_x0 = win_lh_y0;
-                v.win_h_x1 = win_lh_y1;
-                for (j = win_tr_x0; j < win_tr_x1; j += NB_ELTS_V8)
-                {
-                    uint nb_elts = Math.Min(NB_ELTS_V8, win_tr_x1 - j);
-
-                    v8dwt_interleave_partial_v(v, sa, j, nb_elts);
-                    v8dwt_decode(v);
-                    if (!sa.write(j, win_tr_y0,
-                                  j + nb_elts, win_tr_y1,
-                                  v.wavelet, (int)win_tr_y0 * NB_ELTS_V8,
-                                  1, NB_ELTS_V8, true))
-                    {
-                        return false;
-                    }
-                }
+                return true;
             }
-
+            finally
             {
-                bool ret = sa.read(
-                               tr_max.win_x0 - (uint)tr_max.x0,
-                               tr_max.win_y0 - (uint)tr_max.y0,
-                               tr_max.win_x1 - (uint)tr_max.x0,
-                               tr_max.win_y1 - (uint)tr_max.y0,
-                               tilec.data_win, 0,
-                               1, tr_max.win_x1 - tr_max.win_x0,
-                               true);
-                Debug.Assert(ret);
+                Pools.Float.Return(h.wavelet);
             }
-
-            return true;
         }
 
         /// <summary>
@@ -648,7 +655,7 @@ namespace OpenJpeg.Internal
             //Height of the resolution level computed
             uint rh = (uint)(res.y1 - res.y0);
 
-            int w = tilec.resolutions[tilec.minimum_num_resolutions - 1].x1 
+            int w = tilec.resolutions[tilec.minimum_num_resolutions - 1].x1
                   - tilec.resolutions[tilec.minimum_num_resolutions - 1].x0;
 
             ulong data_size;
@@ -672,248 +679,266 @@ namespace OpenJpeg.Internal
                 return false;
             }
 
-            h.wavelet = new float[data_size * NB_ELTS_V8];
+            // Pool the wavelet scratch buffer; it's only used inside this function.
+            int waveletLen = (int)(data_size * NB_ELTS_V8);
+            h.wavelet = Pools.Float.Rent(waveletLen);
             v.wavelet = h.wavelet;
 
-            using (var reset = new ManualResetEvent(false))
+            try
             {
-                while (--numres != 0)
+                using (var reset = new ManualResetEvent(false))
                 {
-                    int[] aj_ar = tilec.data;
-                    int aj = 0, j;
-
-                    h.sn = (int)rw;
-                    v.sn = (int)rh;
-
-                    res = res_ar[++res_ar_pos];
-
-                    rw = (uint)(res.x1 - res.x0);
-                    rh = (uint)(res.y1 - res.y0);
-
-                    h.dn = (int)(rw - (uint)h.sn);
-                    h.cas = res.x0 % 2;
-
-                    h.win_l_x0 = 0;
-                    h.win_l_x1 = (uint)h.sn;
-                    h.win_h_x0 = 0;
-                    h.win_h_x1 = (uint)h.dn;
-
-                    //C# impl. note
-                    //Used to convert from float to the "int value" of the
-                    //float. This is since the org impl. use a int array
-                    //to store both float and int values
-                    var fi = new IntOrFloat();
-
-                    if (num_threads <= 1 || rh < 2 * NB_ELTS_V8)
+                    while (--numres != 0)
                     {
-                        for (j = 0; j + (NB_ELTS_V8 - 1) < rh; j += NB_ELTS_V8)
+                        int[] aj_ar = tilec.data;
+                        int aj = 0, j;
+
+                        h.sn = (int)rw;
+                        v.sn = (int)rh;
+
+                        res = res_ar[++res_ar_pos];
+
+                        rw = (uint)(res.x1 - res.x0);
+                        rh = (uint)(res.y1 - res.y0);
+
+                        h.dn = (int)(rw - (uint)h.sn);
+                        h.cas = res.x0 % 2;
+
+                        h.win_l_x0 = 0;
+                        h.win_l_x1 = (uint)h.sn;
+                        h.win_h_x0 = 0;
+                        h.win_h_x1 = (uint)h.dn;
+
+                        //C# impl. note
+                        //Used to convert from float to the "int value" of the
+                        //float. This is since the org impl. use a int array
+                        //to store both float and int values
+                        var fi = new IntOrFloat();
+
+                        if (num_threads <= 1 || rh < 2 * NB_ELTS_V8)
                         {
-                            v8dwt_interleave_h(h, aj_ar, aj, w, NB_ELTS_V8);
+                            for (j = 0; j + (NB_ELTS_V8 - 1) < rh; j += NB_ELTS_V8)
+                            {
+                                v8dwt_interleave_h(h, aj_ar, aj, w, NB_ELTS_V8);
+                                v8dwt_decode(h);
+
+                                //Copies that back into the aj array.
+                                // C# I'm unsure why it's split into two loops, that is probably an
+                                // optimalization.
+                                for (int k = 0; k < rw; k++)
+                                {
+                                    //C# note: Org. impl stores the wavlet as a struct with eight
+                                    //floating points. Here it's stored as a continuous array, this
+                                    //is why we have to multiply k with 8. 
+                                    int k_wavelet = k * NB_ELTS_V8;
+                                    fi.F = h.wavelet[k_wavelet + 0];
+                                    aj_ar[aj + k] = fi.I;
+                                    fi.F = h.wavelet[k_wavelet + 1];
+                                    aj_ar[aj + k + w] = fi.I;
+                                    fi.F = h.wavelet[k_wavelet + 2];
+                                    aj_ar[aj + k + w * 2] = fi.I;
+                                    fi.F = h.wavelet[k_wavelet + 3];
+                                    aj_ar[aj + k + w * 3] = fi.I;
+                                }
+                                for (int k = 0; k < rw; k++)
+                                {
+                                    int k_wavelet = k * NB_ELTS_V8;
+                                    fi.F = h.wavelet[k_wavelet + 4];
+                                    aj_ar[aj + k + w * 4] = fi.I;
+                                    fi.F = h.wavelet[k_wavelet + 5];
+                                    aj_ar[aj + k + w * 5] = fi.I;
+                                    fi.F = h.wavelet[k_wavelet + 6];
+                                    aj_ar[aj + k + w * 6] = fi.I;
+                                    fi.F = h.wavelet[k_wavelet + 7];
+                                    aj_ar[aj + k + w * 7] = fi.I;
+                                }
+
+                                aj += w * NB_ELTS_V8;
+                            }
+                        }
+                        else
+                        {
+                            int num_jobs = num_threads;
+
+                            if ((rh / NB_ELTS_V8) < num_jobs)
+                            {
+                                num_jobs = (int)rh / NB_ELTS_V8;
+                            }
+
+                            uint step_j = ((rh / (uint)num_jobs) / NB_ELTS_V8) * NB_ELTS_V8;
+
+                            reset.Reset();
+                            //Alternativly, we can set this to num_jobs and remove the Interlocked.Increment
+                            //and the Interlocked.Decrement after the for loop
+                            int n_thread_workers = 1;
+
+                            for (j = 0; j < num_jobs; j++)
+                            {
+                                var job = new dwt97_decode_h_job(
+                                    h.Clone(), rw, (uint)w, aj_ar, aj,
+                                    (j + 1 == num_jobs) ? (rh & unchecked((uint)~(NB_ELTS_V8 - 1))) - (uint)j * step_j : step_j
+                                );
+                                // Per-job scratch buffer: pool it. Returned in the worker callback below.
+                                job.h.wavelet = Pools.Float.Rent(waveletLen);
+
+                                aj += (int)(w * job.nb_rows);
+
+                                Interlocked.Increment(ref n_thread_workers);
+                                ThreadPool.QueueUserWorkItem((x) =>
+                                {
+                                    var jj = (dwt97_decode_h_job)x;
+                                    try
+                                    {
+                                        dwt97_decode_h_func(jj);
+                                    }
+                                    finally
+                                    {
+                                        Pools.Float.Return(jj.h.wavelet);
+                                        if (Interlocked.Decrement(ref n_thread_workers) == 0)
+                                            reset.Set();
+                                    }
+                                }, job);
+                            }
+                            if (Interlocked.Decrement(ref n_thread_workers) == 0)
+                                reset.Set();
+                            reset.WaitOne();
+                            j = (int)(rh & unchecked((uint)~(NB_ELTS_V8 - 1)));
+                        }
+
+                        if (j < rh)
+                        {
+
+                            v8dwt_interleave_h(h, aj_ar, aj, w, rh - (uint)j);
                             v8dwt_decode(h);
 
-                            //Copies that back into the aj array.
-                            // C# I'm unsure why it's split into two loops, that is probably an
-                            // optimalization.
                             for (int k = 0; k < rw; k++)
                             {
-                                //C# note: Org. impl stores the wavlet as a struct with eight
-                                //floating points. Here it's stored as a continuous array, this
-                                //is why we have to multiply k with 8. 
-                                int k_wavelet = k * NB_ELTS_V8;
-                                fi.F = h.wavelet[k_wavelet + 0];
-                                aj_ar[aj + k] = fi.I;
-                                fi.F = h.wavelet[k_wavelet + 1];
-                                aj_ar[aj + k + w] = fi.I;
-                                fi.F = h.wavelet[k_wavelet + 2];
-                                aj_ar[aj + k + w * 2] = fi.I;
-                                fi.F = h.wavelet[k_wavelet + 3];
-                                aj_ar[aj + k + w * 3] = fi.I;
-                            }
-                            for (int k = 0; k < rw; k++)
-                            {
-                                int k_wavelet = k * NB_ELTS_V8;
-                                fi.F = h.wavelet[k_wavelet + 4];
-                                aj_ar[aj + k + w * 4] = fi.I;
-                                fi.F = h.wavelet[k_wavelet + 5];
-                                aj_ar[aj + k + w * 5] = fi.I;
-                                fi.F = h.wavelet[k_wavelet + 6];
-                                aj_ar[aj + k + w * 6] = fi.I;
-                                fi.F = h.wavelet[k_wavelet + 7];
-                                aj_ar[aj + k + w * 7] = fi.I;
-                            }
-
-                            aj += w * NB_ELTS_V8;
-                        }
-                    }
-                    else
-                    {
-                        int num_jobs = num_threads;
-
-                        if ((rh / NB_ELTS_V8) < num_jobs)
-                        {
-                            num_jobs = (int)rh / NB_ELTS_V8;
-                        }
-
-                        uint step_j = ((rh / (uint)num_jobs) / NB_ELTS_V8) * NB_ELTS_V8;
-
-                        reset.Reset();
-                        //Alternativly, we can set this to num_jobs and remove the Interlocked.Increment
-                        //and the Interlocked.Decrement after the for loop
-                        int n_thread_workers = 1;
-
-                        for (j = 0; j < num_jobs; j++)
-                        {
-                            var job = new dwt97_decode_h_job(
-                                h.Clone(), rw, (uint)w, aj_ar, aj,
-                                (j + 1 == num_jobs) ? (rh & unchecked((uint)~(NB_ELTS_V8 - 1))) - (uint)j * step_j : step_j
-                            );
-                            job.h.wavelet = new float[h.wavelet.Length];
-
-                            aj += (int)(w * job.nb_rows);
-
-                            Interlocked.Increment(ref n_thread_workers);
-                            ThreadPool.QueueUserWorkItem((x) =>
-                            {
-                                try { dwt97_decode_h_func((dwt97_decode_h_job)x); }
-                                finally
+                                int k_wavelet = k * NB_ELTS_V8, ajk = aj + k;
+                                for (uint l = 0; l < rh - j; l++)
                                 {
-                                    if (Interlocked.Decrement(ref n_thread_workers) == 0)
-                                        reset.Set();
+                                    fi.F = h.wavelet[k_wavelet + l];
+                                    aj_ar[ajk + w * l] = fi.I;
                                 }
-                            }, job);
-                        }
-                        if (Interlocked.Decrement(ref n_thread_workers) == 0)
-                            reset.Set();
-                        reset.WaitOne();
-                        j = (int)(rh & unchecked((uint)~(NB_ELTS_V8 - 1)));
-                    }
-
-                    if (j < rh)
-                    {
-                        
-                        v8dwt_interleave_h(h, aj_ar, aj, w, rh - (uint)j);
-                        v8dwt_decode(h);
-
-                        for (int k = 0; k < rw; k++)
-                        {
-                            int k_wavelet = k * NB_ELTS_V8, ajk = aj + k;
-                            for (uint l = 0; l < rh - j; l++)
-                            {
-                                fi.F = h.wavelet[k_wavelet + l];
-                                aj_ar[ajk + w * l] = fi.I;
                             }
                         }
-                    }
 
-                    v.dn = (int)(rh - (uint)v.sn);
-                    v.cas = res.y0 % 2;
-                    v.win_l_x0 = 0;
-                    v.win_l_x1 = (uint)v.sn;
-                    v.win_h_x0 = 0;
-                    v.win_h_x1 = (uint)v.dn;
+                        v.dn = (int)(rh - (uint)v.sn);
+                        v.cas = res.y0 % 2;
+                        v.win_l_x0 = 0;
+                        v.win_l_x1 = (uint)v.sn;
+                        v.win_h_x0 = 0;
+                        v.win_h_x1 = (uint)v.dn;
 
-                    aj = 0;
-                    if (num_threads <= 1 || rw < 2 * NB_ELTS_V8)
-                    {
-                        for (j = (int)rw; j > (NB_ELTS_V8 - 1); j -= NB_ELTS_V8)
+                        aj = 0;
+                        if (num_threads <= 1 || rw < 2 * NB_ELTS_V8)
                         {
-                            IntOrFloat faa;
-                            faa.I = 0;
+                            for (j = (int)rw; j > (NB_ELTS_V8 - 1); j -= NB_ELTS_V8)
+                            {
+                                IntOrFloat faa;
+                                faa.I = 0;
 
-                            v8dwt_interleave_v(v, aj_ar, aj, w, NB_ELTS_V8);
+                                v8dwt_interleave_v(v, aj_ar, aj, w, NB_ELTS_V8);
+                                v8dwt_decode(v);
+                                for (int k = 0; k < rh; ++k)
+                                {
+                                    Buffer.BlockCopy(v.wavelet, k * NB_ELTS_V8 * sizeof(float), aj_ar, (aj + (k * w)) * sizeof(float), NB_ELTS_V8 * sizeof(float));
+                                }
+
+                                aj += NB_ELTS_V8;
+                            }
+                        }
+                        else
+                        {
+                            /* "bench_dwt -I" shows that scaling is poor, likely due to RAM
+                                transfer being the limiting factor. So limit the number of
+                                threads.
+                                C# note: I've not run this benchmark
+                             */
+                            int num_jobs = Math.Max(num_threads / 2, 2);
+                            //num_jobs = 1;
+
+                            if ((rw / NB_ELTS_V8) < num_jobs)
+                            {
+                                num_jobs = (int)rw / NB_ELTS_V8;
+                            }
+
+                            uint step_j = ((rw / (uint)num_jobs) / NB_ELTS_V8) * NB_ELTS_V8;
+
+                            reset.Reset();
+                            //Alternativly, we can set this to num_jobs and remove the Interlocked.Increment
+                            //and the Interlocked.Decrement after the for loop
+                            int n_thread_workers = 1;
+
+                            for (j = 0; j < num_jobs; j++)
+                            {
+                                var job = new dwt97_decode_v_job(
+                                    v.Clone(), rh, (uint)w, aj_ar, aj,
+                                    (j + 1 == num_jobs) ? (rw & unchecked((uint)~(NB_ELTS_V8 - 1))) - (uint)j * step_j : step_j
+                                );
+                                // Per-job scratch buffer: pool it. Returned in the worker callback below.
+                                job.v.wavelet = Pools.Float.Rent(waveletLen);
+
+                                aj += (int)(job.nb_columns);
+
+                                Interlocked.Increment(ref n_thread_workers);
+                                ThreadPool.QueueUserWorkItem((x) =>
+                                {
+                                    var jj = (dwt97_decode_v_job)x;
+                                    try { dwt97_decode_v_func(jj); }
+                                    finally
+                                    {
+                                        Pools.Float.Return(jj.v.wavelet);
+                                        if (Interlocked.Decrement(ref n_thread_workers) == 0)
+                                            reset.Set();
+                                    }
+                                }, job);
+                            }
+                            if (Interlocked.Decrement(ref n_thread_workers) == 0)
+                                reset.Set();
+                            reset.WaitOne();
+                        }
+
+                        //Makes sure not not overflow the array by copying "less than 4 floats".
+                        if ((rw & (NB_ELTS_V8 - 1)) != 0)
+                        {
+                            j = (int)(rw & (NB_ELTS_V8 - 1));
+                            v8dwt_interleave_v(v, aj_ar, aj, w, j);
                             v8dwt_decode(v);
+
                             for (int k = 0; k < rh; ++k)
-                            {
-                                Buffer.BlockCopy(v.wavelet, k * NB_ELTS_V8 * sizeof(float), aj_ar, (aj + (k * w)) * sizeof(float), NB_ELTS_V8 * sizeof(float));
-                            }
-
-                            aj += NB_ELTS_V8;
+                                Buffer.BlockCopy(v.wavelet, k * NB_ELTS_V8 * sizeof(float), aj_ar, (aj + (k * w)) * sizeof(float), j * sizeof(float));
                         }
-                    }
-                    else
-                    {
-                        /* "bench_dwt -I" shows that scaling is poor, likely due to RAM
-                            transfer being the limiting factor. So limit the number of
-                            threads.
-                            C# note: I've not run this benchmark
-                         */
-                        int num_jobs = Math.Max(num_threads / 2, 2);
-                        //num_jobs = 1;
-
-                        if ((rw / NB_ELTS_V8) < num_jobs)
-                        {
-                            num_jobs = (int)rw / NB_ELTS_V8;
-                        }
-
-                        uint step_j = ((rw / (uint)num_jobs) / NB_ELTS_V8) * NB_ELTS_V8;
-
-                        reset.Reset();
-                        //Alternativly, we can set this to num_jobs and remove the Interlocked.Increment
-                        //and the Interlocked.Decrement after the for loop
-                        int n_thread_workers = 1;
-
-                        for (j = 0; j < num_jobs; j++)
-                        {
-                            var job = new dwt97_decode_v_job(
-                                v.Clone(), rh, (uint)w, aj_ar, aj,
-                                (j + 1 == num_jobs) ? (rw & unchecked((uint)~(NB_ELTS_V8 - 1))) - (uint)j * step_j : step_j
-                            );
-                            job.v.wavelet = new float[v.wavelet.Length];
-
-                            aj += (int)(job.nb_columns);
-
-                            Interlocked.Increment(ref n_thread_workers);
-                            ThreadPool.QueueUserWorkItem((x) =>
-                            {
-                                try { dwt97_decode_v_func((dwt97_decode_v_job)x); }
-                                finally
-                                {
-                                    if (Interlocked.Decrement(ref n_thread_workers) == 0)
-                                        reset.Set();
-                                }
-                            }, job);
-                        }
-                        if (Interlocked.Decrement(ref n_thread_workers) == 0)
-                            reset.Set();
-                        reset.WaitOne();
-                    }
-
-                    //Makes sure not not overflow the array by copying "less than 4 floats".
-                    if ((rw & (NB_ELTS_V8 - 1)) != 0)
-                    {
-                        j = (int)(rw & (NB_ELTS_V8 - 1));
-                        v8dwt_interleave_v(v, aj_ar, aj, w, j);
-                        v8dwt_decode(v);
-
-                        for (int k = 0; k < rh; ++k)
-                            Buffer.BlockCopy(v.wavelet, k * NB_ELTS_V8 * sizeof(float), aj_ar, (aj + (k * w)) * sizeof(float), j * sizeof(float));
                     }
                 }
+
+                //{
+                //    //C# Debug code to dump out the wavelets. Reason for doing this was to get the same floating point
+                //    //   precision as the original impl.
+                //    IntOrFloat faa;
+                //    faa.I = 0;
+
+                //    using (var file = new System.IO.StreamWriter("c:/temp/cs_wavelet.txt", append: true))
+                //    {
+                //        file.Write("Raw float values for {0} wavelets\n", h.win_h_x1 - h.win_h_x0);
+                //        for (uint wave_nr = h.win_h_x0; wave_nr < h.win_h_x1; wave_nr++)
+                //        {
+                //            file.Write("  --- wave {0}\n", wave_nr);
+                //            for (int wave_comp = 0; wave_comp < 8; wave_comp++)
+                //            {
+                //                faa.F = h.wavelet[wave_nr * 8 + wave_comp];
+                //                //FP is rounded differently, {1:0.000000}
+                //                file.Write(string.Format(System.Globalization.CultureInfo.InvariantCulture, "{1}: {0}\n", faa.I, wave_comp + 1));
+                //            }
+                //        }
+                //    }
+                //}
+
+                return true;
             }
-
-            //{
-            //    //C# Debug code to dump out the wavelets. Reason for doing this was to get the same floating point
-            //    //   precision as the original impl. 
-            //    IntOrFloat faa;
-            //    faa.I = 0;
-
-            //    using (var file = new System.IO.StreamWriter("c:/temp/cs_wavelet.txt", append: true))
-            //    {
-            //        file.Write("Raw float values for {0} wavelets\n", h.win_h_x1 - h.win_h_x0);
-            //        for (uint wave_nr = h.win_h_x0; wave_nr < h.win_h_x1; wave_nr++)
-            //        {
-            //            file.Write("  --- wave {0}\n", wave_nr);
-            //            for (int wave_comp = 0; wave_comp < 8; wave_comp++)
-            //            {
-            //                faa.F = h.wavelet[wave_nr * 8 + wave_comp];
-            //                //FP is rounded differently, {1:0.000000}
-            //                file.Write(string.Format(System.Globalization.CultureInfo.InvariantCulture, "{1}: {0}\n", faa.I, wave_comp + 1));
-            //            }
-            //        }
-            //    }
-            //}
-
-            return true;
+            finally
+            {
+                Pools.Float.Return(h.wavelet);
+            }
         }
 
         /// <summary>

@@ -31,6 +31,7 @@
  * POSSIBILITY OF SUCH DAMAGE.
  */
 #endregion
+using System.Buffers;
 using System.IO;
 using System.Diagnostics;
 using OpenJpeg.Internal;
@@ -795,11 +796,16 @@ namespace OpenJpeg
                 else
                 {
                     Debug.Assert(pcol == i);
-                    new_comps[pcol] = (ImageComp)old_comps[cmp].Clone();    
+                    new_comps[pcol] = (ImageComp)old_comps[cmp].Clone();
                 }
 
-                /* Palette mapping: */
-	            new_comps[pcol].data = new int[old_comps[cmp].w * old_comps[cmp].h];
+                /* Palette mapping: rent a fresh buffer. Clone() copied old_comps' data ref
+                   and dataIsPooled flag — overwrite both so we don't double-claim ownership
+                   of the pooled source buffer (it'll be returned via old_comps[i].ReleaseData
+                   below). The copy loops further down fully fill [0, w*h), so no Clear needed. */
+                int paletteLen = (int)(old_comps[cmp].w * old_comps[cmp].h);
+                new_comps[pcol].data = Pools.Int.Rent(paletteLen);
+                new_comps[pcol].dataIsPooled = true;
 	            new_comps[pcol].prec = channel_size[i];
 	            new_comps[pcol].sgnd = channel_sign[i] != 0;
             }
@@ -840,8 +846,7 @@ namespace OpenJpeg
 	        max = (uint) image.numcomps;
             for (i = 0; i < max; i++)
             {
-                if (old_comps[i].data != null)
-                    old_comps[i].data = null;
+                old_comps[i].ReleaseData();
             }
 
 	        image.comps = new_comps;

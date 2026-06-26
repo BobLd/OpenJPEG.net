@@ -33,6 +33,7 @@
 #endregion
 #region Using
 using System;
+using System.Buffers;
 using System.Diagnostics;
 using System.IO;
 using OpenJpeg.Internal;
@@ -320,8 +321,11 @@ namespace OpenJpeg
             {
                 for(int it_comp = 0; it_comp < image.numcomps; it_comp++)
                 {
-                    _private_image.comps[it_comp].data = image.comps[it_comp].data;
-                    image.comps[it_comp].data = null;
+                    var src = image.comps[it_comp];
+                    _private_image.comps[it_comp].data = src.data;
+                    _private_image.comps[it_comp].dataIsPooled = src.dataIsPooled;
+                    src.data = null;
+                    src.dataIsPooled = false;
                 }
             }
             //Note that nothing in this function depends on this being done, so the code
@@ -3579,7 +3583,7 @@ namespace OpenJpeg
                 for (uint compno = _private_image.numcomps; compno < image.numcomps;
                         ++compno)
                 {
-                    image.comps[compno].data = null;
+                    image.comps[compno].ReleaseData();
                 }
                 image.numcomps = _private_image.numcomps;
             }
@@ -3612,21 +3616,23 @@ namespace OpenJpeg
                 
                 for (compno = 0; compno < p_image.numcomps; compno++)
                 {
-                    p_image.comps[compno].data = null;
+                    p_image.comps[compno].ReleaseData();
                 }
                 for (compno = 0; compno < _specific_param.decoder.numcomps_to_decode; compno++)
                 {
                     int src_compno = _specific_param.decoder.comps_indices_to_decode[compno];
-                    newcomps[compno] = (ImageComp) _output_image.comps[src_compno].Clone();
-                    newcomps[compno].resno_decoded =
-                        _output_image.comps[src_compno].resno_decoded;
-                    newcomps[compno].data = _output_image.comps[src_compno].data;
-                    _output_image.comps[src_compno].data = null;
+                    var src = _output_image.comps[src_compno];
+                    newcomps[compno] = (ImageComp) src.Clone();
+                    newcomps[compno].resno_decoded = src.resno_decoded;
+                    newcomps[compno].data = src.data;
+                    newcomps[compno].dataIsPooled = src.dataIsPooled;
+                    src.data = null;
+                    src.dataIsPooled = false;
                 }
                 for (compno = 0; compno < p_image.numcomps; compno++)
                 {
                     Debug.Assert(_output_image.comps[compno].data == null);
-                    _output_image.comps[compno].data = null;
+                    _output_image.comps[compno].ReleaseData();
                 }
                 p_image.numcomps = (uint)_specific_param.decoder.numcomps_to_decode;
                 p_image.comps = newcomps;
@@ -3635,10 +3641,13 @@ namespace OpenJpeg
             {
                 for (compno = 0; compno < p_image.numcomps; compno++)
                 {
-                    p_image.comps[compno].resno_decoded = _output_image.comps[compno].resno_decoded;
-                    p_image.comps[compno].data = _output_image.comps[compno].data;
-
-                    _output_image.comps[compno].data =null;
+                    var src = _output_image.comps[compno];
+                    var dst = p_image.comps[compno];
+                    dst.resno_decoded = src.resno_decoded;
+                    dst.data = src.data;
+                    dst.dataIsPooled = src.dataIsPooled;
+                    src.data = null;
+                    src.dataIsPooled = false;
                 }
             }
             return true;
@@ -3857,11 +3866,13 @@ namespace OpenJpeg
                 /* Transfer TCD data to output image data */
                 for (i = 0; i < _output_image.numcomps; i++)
                 {
-                    _output_image.comps[i].data =
-                        _tcd.TcdImage.tiles[0].comps[i].data;
-                    _output_image.comps[i].resno_decoded =
-                        _tcd.Image.comps[i].resno_decoded;
-                    _tcd.TcdImage.tiles[0].comps[i].data = null;
+                    var srcTilec = _tcd.TcdImage.tiles[0].comps[i];
+                    var dst = _output_image.comps[i];
+                    dst.data = srcTilec.data;
+                    dst.dataIsPooled = srcTilec.dataIsPooled;
+                    dst.resno_decoded = _tcd.Image.comps[i].resno_decoded;
+                    srcTilec.data = null;
+                    srcTilec.dataIsPooled = false;
                 }
 
                 return true;
@@ -4165,7 +4176,9 @@ namespace OpenJpeg
                     if (_tcd.WholeTileDecoding)
                     {
                         img_comp_dest.data = tilec.data;
+                        img_comp_dest.dataIsPooled = tilec.dataIsPooled;
                         tilec.data = null;
+                        tilec.dataIsPooled = false;
                     }
                     else
                     {
@@ -4185,16 +4198,15 @@ namespace OpenJpeg
                         // will overflow
                         return false;
                     }
-                    img_comp_dest.data = new int[width * height];
+                    int logicalLen = (int)(width * height);
+                    img_comp_dest.data = Pools.Int.Rent(logicalLen);
+                    img_comp_dest.dataIsPooled = true;
 
-                    //C# Commented out. Arrays are always zeroed on creation, so this
-                    //                  is already done.
-                    //if (img_comp_dest.w != width_dest ||
-                    //    img_comp_dest.h != height_dest)
-                    //{
-                    //    var data = img_comp_dest.data;
-                    //    Array.Clear(data, 0, (int)(img_comp_dest.w * img_comp_dest.h));
-                    //}
+                    // ArrayPool returns dirty buffers. The Buffer.BlockCopy below only
+                    // fills width_dest x height_dest within an img_comp_dest.w stride,
+                    // so any unfilled cells inside the logical [0, w*h) region need to
+                    // read as zero (matching the historical 'new int[]' semantics).
+                    Array.Clear(img_comp_dest.data, 0, logicalLen);
                 }
 
                 //Move the output buffer to the first place where we will write

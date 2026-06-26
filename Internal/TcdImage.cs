@@ -31,6 +31,7 @@
  */
 #endregion
 using System;
+using System.Buffers;
 
 namespace OpenJpeg.Internal
 {
@@ -138,7 +139,13 @@ namespace OpenJpeg.Internal
         /// Data of the component
         /// </summary>
         /// <remarks>Beware of endianesss if this maps to a byte[]</remarks>
-        internal int[] data;
+        internal int[]? data;
+
+        /// <summary>
+        /// True when 'data' was rented from ArrayPool.Shared (so the array's physical
+        /// length may exceed the logical 'data_size_needed').
+        /// </summary>
+        internal bool dataIsPooled;
 
         /// <summary>
         /// Used by the org. impl for memory management, not so
@@ -147,24 +154,48 @@ namespace OpenJpeg.Internal
         internal bool ownsData;
 
         /// <summary>
-        /// We may either need to allocate this amount of data, or re-use image 
+        /// We may either need to allocate this amount of data, or re-use image
         /// data and ignore this value
         /// </summary>
         /// <remarks>C# Otg impl has this as the number of bytes, we have it as the number of ints.</remarks>
         internal long data_size_needed;
 
         /// <summary>
-        /// Size of the data of the component
+        /// Size of the data of the component (logical size). With ArrayPool,
+        /// the physical buffer may be larger.
         /// </summary>
         /// <remarks>C# has this as number of ints, not bytes.</remarks>
         internal long data_size
         {
-            get { return data.Length; }
+            get => data?.Length ?? 0;
             set
             {
-                if (value != data.Length)
+                // With ArrayPool, the rented buffer can legitimately be larger than the
+                // logical size. Only enforce the historical sanity check when not pooled.
+                if (!dataIsPooled && data != null && value != data.Length)
+                {
                     throw new NotImplementedException("Data.length != data_size");
+                }
             }
+        }
+
+        /// <summary>
+        /// Returns 'data' to ArrayPool (if pooled) and clears the field. Idempotent.
+        /// </summary>
+        internal void ReleaseData()
+        {
+            if (data is null)
+            {
+                return;
+            }
+
+            if (dataIsPooled)
+            {
+                Pools.Int.Return(data);
+                dataIsPooled = false;
+            }
+
+            data = null;
         }
 
         /// <summary>
@@ -207,24 +238,22 @@ namespace OpenJpeg.Internal
         /// <remarks>2.5 - opj_alloc_tile_component_data</remarks>
         internal bool AllocTileComponentData()
         {
-            //Console.WriteLine("Data needed: " + data_size_needed);
-            if ((data == null) ||
-                    ((data_size_needed > data_size) &&
-                     (ownsData == false)))
+            if (data is not null && data_size_needed <= data_size)
             {
-                //C# Note, data_size_needed is number of ints, not bytes like
-                //   in org impl.
-                data = new int[data_size_needed];
-                data_size = data_size_needed;
-                ownsData = true;
+                return true;
             }
-            else if (data_size_needed > data_size)
+
+            // Reference impl note retained: we don't need to keep old data.
+            // Rent from the shared pool to avoid a per-tile multi-MB allocation.
+            // The buffer is logically sized to data_size_needed; consumers iterate
+            // by image dimensions (w*h), not by data.Length.
+            if (data is not null && dataIsPooled)
             {
-                /* We don't need to keep old data */
-                data = new int[data_size_needed];
-                data_size = data_size_needed;
-                ownsData = true;
+                Pools.Int.Return(data);
             }
+            data = Pools.Int.Rent((int)data_size_needed);
+            dataIsPooled = true;
+            ownsData = true;
             return true;
         }
     }
@@ -524,7 +553,31 @@ namespace OpenJpeg.Internal
         /// <summary>
         /// Only used for subtile decoding. Otherwise tilec->data is directly updated
         /// </summary>
-        internal int[] decoded_data;
+        internal int[]? decoded_data;
+
+        /// <summary>
+        /// True when decoded_data was rented from ArrayPool.Shared and must be returned.
+        /// </summary>
+        internal bool decoded_data_pooled;
+
+        /// <summary>
+        /// Returns decoded_data to ArrayPool (if pooled) and clears the field.
+        /// Idempotent.
+        /// </summary>
+        internal void ReleaseDecodedData()
+        {
+            if (decoded_data is null)
+            {
+                return;
+            }
+
+            if (decoded_data_pooled)
+            {
+                Pools.Int.Return(decoded_data);
+                decoded_data_pooled = false;
+            }
+            decoded_data = null;
+        }
 
         /// <summary>
         /// Whether the code block data is corrupted
@@ -533,14 +586,14 @@ namespace OpenJpeg.Internal
         internal void Reset()
         {
             Mb = 0;
-            segs = null; 
+            segs = null;
             chunks = null;
             x0 = y0 = x1 = y1 = 0;
             numbps = numlenbits = 0;
             numnewpasses = numsegs = 0;
             real_num_segs = numchunks = 0;
             numchunksalloc = 0;
-            decoded_data = null;
+            ReleaseDecodedData();
         }
     }
 

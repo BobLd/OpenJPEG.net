@@ -1441,8 +1441,6 @@ namespace OpenJpeg.Internal
                 TcdSegDataChunk[] chunks = code_block.chunks;
                 uint numchunksalloc = code_block.numchunksalloc;
 
-                code_block.decoded_data = null;
-
                 //C# impl, alternative to memset 0
                 code_block.Reset();
                 code_block.segs = segs;

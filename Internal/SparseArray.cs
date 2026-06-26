@@ -710,6 +710,9 @@ namespace OpenJpeg.Internal
                                 {
                                     return null;
                                 }
+
+                                // Buffer is fully copied into the sparse array; release back to the pool.
+                                cblk.ReleaseDecodedData();
                             }
                         }
                     }

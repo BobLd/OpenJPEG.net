@@ -31,6 +31,7 @@
  */
 #endregion
 using System;
+using System.Buffers;
 using System.Diagnostics;
 using System.Collections.Generic;
 
@@ -65,6 +66,10 @@ namespace OpenJpeg.Internal
     internal sealed class Tier1Coding
     {
         #region Variables and properties
+
+        // Per-thread cached decoder instance. Reused across cblk jobs to amortize
+        // the int[]/T1[] allocations inside allocate_buffers / ht_dec_allocate_buffers.
+        [ThreadStatic] private static Tier1Coding? _pooledDecoder;
 
         MQCoder _mqc;
 
@@ -1156,7 +1161,7 @@ namespace OpenJpeg.Internal
                         {
                             for (uint cblkno = 0; cblkno < precinct.cw * precinct.ch; ++cblkno)
                             {
-                                precinct.dec[cblkno].decoded_data = null;
+                                precinct.dec[cblkno].ReleaseDecodedData();
                             }
 
                             continue;
@@ -1174,7 +1179,7 @@ namespace OpenJpeg.Internal
                                                             (uint)cblk.x1,
                                                             (uint)cblk.y1))
                             {
-                                cblk.decoded_data = null;
+                                cblk.ReleaseDecodedData();
                                 continue;
                             }
 
@@ -1388,13 +1393,16 @@ namespace OpenJpeg.Internal
                 cblk_w = (uint)(cblk.x1 - cblk.x0);
                 cblk_h = (uint)(cblk.y1 - cblk.y0);
 
-                cblk.decoded_data = new int[cblk_w * cblk_h];
+                // Rent rather than allocate. The buffer is consumed by SparseArrayInt32.Init,
+                // which iterates cblk_w*cblk_h (not buffer.Length), so an oversized rental is fine.
+                cblk.decoded_data = Pools.Int.Rent((int)(cblk_w * cblk_h));
+                cblk.decoded_data_pooled = true;
             }
             else if (cblk.decoded_data != null)
             {
                 // Not sure if this code path can happen, but better
                 // safe than sorry
-                cblk.decoded_data = null;
+                cblk.ReleaseDecodedData();
             }
 
             var resno = job.resno;
@@ -1410,198 +1418,200 @@ namespace OpenJpeg.Internal
                 return;
             }
 
-            //C#
-            //It's not recommended to use thread local storage on the
-            //generic threadpool. This because you need to remove the
-            //stored objects to avoid a memory leak... this needs some
-            //thinking
-            var t1 = new Tier1Coding();
-            //Perhaps have a syncronized linked list over threadlocals,
-            //hmm. Can you call threadlocal.remove from antoher thread?
-            //But, I belive there's a low chance I'll see a threadpool
-            //thread again, so this optimalization is probably pointless
-
-            t1.mustuse_cblkdatabuffer = job.mustuse_cblkdatabuffer;
-
-            if ((tccp.cblksty & CCP_CBLKSTY.HT) != 0)
+            // Per-thread pooled instance: reuses the internal _data, flags and
+            // cblkdatabuffer allocations across every cblk processed on this thread.
+            // [ThreadStatic] guarantees the cache dies with the thread, so there's
+            // no leak even on the generic threadpool.
+            var t1 = _pooledDecoder ?? new Tier1Coding();
+            _pooledDecoder = null;
+            try
             {
-                if (!t1.DecodeHTCblk(cblk, 
-                                     band.bandno, 
-                                     (uint) tccp.roishift, 
-                                     tccp.cblksty,
-                                     job.cinfo,
-                                     job.check_pterm))
+                t1.mustuse_cblkdatabuffer = job.mustuse_cblkdatabuffer;
+
+                if ((tccp.cblksty & CCP_CBLKSTY.HT) != 0)
                 {
-                    job.pret = false;
-                    return;
-                }
-            }
-            else
-            {
-                if (!t1.DecodeCblk(cblk,
-                                     band.bandno,
-                                     (uint)tccp.roishift,
-                                     tccp.cblksty,
-                                     job.cinfo,
-                                     job.check_pterm))
-                {
-                    job.pret = false;
-                    return;
-                }
-            }
-
-            //Debug
-            //if (cblk_count > 320)
-            //    t1.DumpData("");
-            //else
-            //    cblk_count++;
-
-            int x = cblk.x0 - band.x0;
-            int y = cblk.y0 - band.y0;
-            if ((band.bandno & 1) != 0)
-            {
-                TcdResolution pres = tilec.resolutions[resno - 1];
-                x += pres.x1 - pres.x0;
-            }
-            if ((band.bandno & 2) != 0)
-            {
-                TcdResolution pres = tilec.resolutions[resno - 1];
-                y += pres.y1 - pres.y0;
-            }
-
-            var datap = cblk.decoded_data != null ? cblk.decoded_data : t1._data;
-            cblk_w = t1._w;
-            cblk_h = t1._h;
-
-            if ((tccp.roishift) != 0)
-            {
-                if (tccp.roishift >= 31)
-                {
-                    for (int j = 0; j < cblk_h; ++j)
+                    if (!t1.DecodeHTCblk(cblk,
+                                         band.bandno,
+                                         (uint)tccp.roishift,
+                                         tccp.cblksty,
+                                         job.cinfo,
+                                         job.check_pterm))
                     {
-                        for (int i = 0; i < cblk_w; ++i)
-                        {
-                            datap[(j * cblk_w) + i] = 0;
-                        }
+                        job.pret = false;
+                        return;
                     }
                 }
                 else
                 {
-                    uint thresh = 1u << tccp.roishift;
-                    for (int j = 0; j < cblk_h; ++j)
+                    if (!t1.DecodeCblk(cblk,
+                                         band.bandno,
+                                         (uint)tccp.roishift,
+                                         tccp.cblksty,
+                                         job.cinfo,
+                                         job.check_pterm))
                     {
-                        for (int i = 0; i < cblk_w; ++i)
+                        job.pret = false;
+                        return;
+                    }
+                }
+
+                //Debug
+                //if (cblk_count > 320)
+                //    t1.DumpData("");
+                //else
+                //    cblk_count++;
+
+                int x = cblk.x0 - band.x0;
+                int y = cblk.y0 - band.y0;
+                if ((band.bandno & 1) != 0)
+                {
+                    TcdResolution pres = tilec.resolutions[resno - 1];
+                    x += pres.x1 - pres.x0;
+                }
+                if ((band.bandno & 2) != 0)
+                {
+                    TcdResolution pres = tilec.resolutions[resno - 1];
+                    y += pres.y1 - pres.y0;
+                }
+
+                var datap = cblk.decoded_data != null ? cblk.decoded_data : t1._data;
+                cblk_w = t1._w;
+                cblk_h = t1._h;
+
+                if ((tccp.roishift) != 0)
+                {
+                    if (tccp.roishift >= 31)
+                    {
+                        for (int j = 0; j < cblk_h; ++j)
                         {
-                            int val = datap[(j * cblk_w) + i];
-                            int mag = Math.Abs(val);
-                            if (mag >= thresh)
+                            for (int i = 0; i < cblk_w; ++i)
                             {
-                                mag >>= tccp.roishift;
-                                datap[(j * cblk_w) + i] = val < 0 ? -mag : mag;
+                                datap[(j * cblk_w) + i] = 0;
+                            }
+                        }
+                    }
+                    else
+                    {
+                        uint thresh = 1u << tccp.roishift;
+                        for (int j = 0; j < cblk_h; ++j)
+                        {
+                            for (int i = 0; i < cblk_w; ++i)
+                            {
+                                int val = datap[(j * cblk_w) + i];
+                                int mag = Math.Abs(val);
+                                if (mag >= thresh)
+                                {
+                                    mag >>= tccp.roishift;
+                                    datap[(j * cblk_w) + i] = val < 0 ? -mag : mag;
+                                }
                             }
                         }
                     }
                 }
-            }
 
-            // Both can be non NULL if for example decoding a full tile and then
-            // partially a tile. In which case partial decoding should be the
-            // priority
-            Debug.Assert(cblk.decoded_data != null | tilec.data != null);
+                // Both can be non NULL if for example decoding a full tile and then
+                // partially a tile. In which case partial decoding should be the
+                // priority
+                Debug.Assert(cblk.decoded_data != null | tilec.data != null);
 
-            if (cblk.decoded_data != null)
-            {
-                uint cblk_size = cblk_w * cblk_h;
-                if (tccp.qmfbid == 1)
+                if (cblk.decoded_data != null)
                 {
-                    for (int i = 0; i < cblk_size; ++i)
+                    uint cblk_size = cblk_w * cblk_h;
+                    if (tccp.qmfbid == 1)
                     {
-                        datap[i] /= 2;
+                        for (int i = 0; i < cblk_size; ++i)
+                        {
+                            datap[i] /= 2;
+                        }
+                    }
+                    else
+                    {
+                        float stepsize = 0.5f * band.stepsize;
+                        // SSE2 is possible on .net 5
+                        // https://learn.microsoft.com/en-us/dotnet/api/system.runtime.intrinsics.x86.sse2.converttovector128single?view=net-7.0
+                        // but for now we're sticking with the old
+                        int i = 0;
+                        #region SSE2
+                        //# ifdef __SSE2__
+                        //                    {
+                        //                        const __m128 xmm_stepsize = _mm_set1_ps(stepsize);
+                        //                        for (; i < (cblk_size & ~15U); i += 16)
+                        //                        {
+                        //                            __m128 xmm0_data = _mm_cvtepi32_ps(_mm_load_si128((__m128i * const)(
+                        //                                                                   datap + 0)));
+                        //                        __m128 xmm1_data = _mm_cvtepi32_ps(_mm_load_si128((__m128i * const)(
+                        //                                                               datap + 4)));
+                        //                        __m128 xmm2_data = _mm_cvtepi32_ps(_mm_load_si128((__m128i * const)(
+                        //                                                               datap + 8)));
+                        //                        __m128 xmm3_data = _mm_cvtepi32_ps(_mm_load_si128((__m128i * const)(
+                        //                                                               datap + 12)));
+                        //                        _mm_store_ps((float*)(datap + 0), _mm_mul_ps(xmm0_data, xmm_stepsize));
+                        //                        _mm_store_ps((float*)(datap + 4), _mm_mul_ps(xmm1_data, xmm_stepsize));
+                        //                        _mm_store_ps((float*)(datap + 8), _mm_mul_ps(xmm2_data, xmm_stepsize));
+                        //                        _mm_store_ps((float*)(datap + 12), _mm_mul_ps(xmm3_data, xmm_stepsize));
+                        //                        datap += 16;
+                        //                    }
+                        //                }
+                        //#endif
+                        #endregion
+                        IntOrFloat tmp = new IntOrFloat();
+                        for (; i < cblk_size; ++i)
+                        {
+                            tmp.F = datap[i] * stepsize;
+
+                            datap[i] = tmp.I;
+                        }
+                    }
+                }
+                else if (tccp.qmfbid == 1)
+                {
+                    var tiled = tilec.data;
+                    int tiledp = y * (int)tile_w + x;
+
+                    for (uint j = 0; j < cblk_h; j++)
+                    {
+                        uint i = 0, end = cblk_w & ~3U;
+                        for (; i < end; i += 4U)
+                        {
+                            int tmp0 = datap[(j * cblk_w) + i + 0U];
+                            int tmp1 = datap[(j * cblk_w) + i + 1U];
+                            int tmp2 = datap[(j * cblk_w) + i + 2U];
+                            int tmp3 = datap[(j * cblk_w) + i + 3U];
+                            tiled[tiledp + j * tile_w + i + 0U] = tmp0 / 2;
+                            tiled[tiledp + j * tile_w + i + 1U] = tmp1 / 2;
+                            tiled[tiledp + j * tile_w + i + 2U] = tmp2 / 2;
+                            tiled[tiledp + j * tile_w + i + 3U] = tmp3 / 2;
+                        }
+                        for (; i < cblk_w; ++i)
+                        {
+                            int tmp = datap[(j * cblk_w) + i];
+                            tiled[tiledp + (j * tile_w) + i] = tmp / 2;
+                        }
                     }
                 }
                 else
                 {
                     float stepsize = 0.5f * band.stepsize;
-                    // SSE2 is possible on .net 5
-                    // https://learn.microsoft.com/en-us/dotnet/api/system.runtime.intrinsics.x86.sse2.converttovector128single?view=net-7.0
-                    // but for now we're sticking with the old
-                    int i = 0;
-                    #region SSE2
-                    //# ifdef __SSE2__
-                    //                    {
-                    //                        const __m128 xmm_stepsize = _mm_set1_ps(stepsize);
-                    //                        for (; i < (cblk_size & ~15U); i += 16)
-                    //                        {
-                    //                            __m128 xmm0_data = _mm_cvtepi32_ps(_mm_load_si128((__m128i * const)(
-                    //                                                                   datap + 0)));
-                    //                        __m128 xmm1_data = _mm_cvtepi32_ps(_mm_load_si128((__m128i * const)(
-                    //                                                               datap + 4)));
-                    //                        __m128 xmm2_data = _mm_cvtepi32_ps(_mm_load_si128((__m128i * const)(
-                    //                                                               datap + 8)));
-                    //                        __m128 xmm3_data = _mm_cvtepi32_ps(_mm_load_si128((__m128i * const)(
-                    //                                                               datap + 12)));
-                    //                        _mm_store_ps((float*)(datap + 0), _mm_mul_ps(xmm0_data, xmm_stepsize));
-                    //                        _mm_store_ps((float*)(datap + 4), _mm_mul_ps(xmm1_data, xmm_stepsize));
-                    //                        _mm_store_ps((float*)(datap + 8), _mm_mul_ps(xmm2_data, xmm_stepsize));
-                    //                        _mm_store_ps((float*)(datap + 12), _mm_mul_ps(xmm3_data, xmm_stepsize));
-                    //                        datap += 16;
-                    //                    }
-                    //                }
-                    //#endif
-                    #endregion
+                    var tiled = tilec.data;
+                    int tiledp = y * (int)tile_w + x;
                     IntOrFloat tmp = new IntOrFloat();
-                    for (; i < cblk_size; ++i)
+                    for (uint j = 0, pp = 0; j < cblk_h; j++)
                     {
-                        tmp.F = datap[i] * stepsize;
-
-                        datap[i] = tmp.I;
+                        int tiledp2 = tiledp;
+                        for (int i = 0; i < cblk_w; i++)
+                        {
+                            tmp.F = (float)datap[pp] * stepsize;
+                            tiled[tiledp2] = tmp.I;
+                            pp++;
+                            tiledp2++;
+                        }
+                        tiledp += (int)tile_w;
                     }
                 }
             }
-            else if (tccp.qmfbid == 1)
+            finally
             {
-                var tiled = tilec.data;
-                int tiledp = y * (int)tile_w + x;
-
-                for (uint j = 0; j < cblk_h; j++)
-                {
-                    uint i = 0, end = cblk_w & ~3U;
-                    for (; i < end; i += 4U)
-                    {
-                        int tmp0 = datap[(j * cblk_w) + i + 0U];
-                        int tmp1 = datap[(j * cblk_w) + i + 1U];
-                        int tmp2 = datap[(j * cblk_w) + i + 2U];
-                        int tmp3 = datap[(j * cblk_w) + i + 3U];
-                        tiled[tiledp + j * tile_w + i + 0U] = tmp0 / 2;
-                        tiled[tiledp + j * tile_w + i + 1U] = tmp1 / 2;
-                        tiled[tiledp + j * tile_w + i + 2U] = tmp2 / 2;
-                        tiled[tiledp + j * tile_w + i + 3U] = tmp3 / 2;
-                    }
-                    for (; i < cblk_w; ++i)
-                    {
-                        int tmp = datap[(j * cblk_w) + i];
-                        tiled[tiledp + (j * tile_w) + i] = tmp / 2;
-                    }
-                }
-            }
-            else
-            {
-                float stepsize = 0.5f * band.stepsize;
-                var tiled = tilec.data;
-                int tiledp = y * (int)tile_w + x;
-                IntOrFloat tmp = new IntOrFloat();
-                for (uint j = 0, pp = 0; j < cblk_h; j++)
-                {
-                    int tiledp2 = tiledp;
-                    for (int i=0; i < cblk_w; i++)
-                    {
-                        tmp.F = (float)datap[pp] * stepsize;
-                        tiled[tiledp2] = tmp.I;
-                        pp++;
-                        tiledp2++;
-                    }
-                    tiledp += (int)tile_w;
-                }
+                _pooledDecoder = t1;
             }
         }
 
@@ -5973,12 +5983,12 @@ namespace OpenJpeg.Internal
             if (new_flagsize > flagssize || flags == null)
             {
                 flags = new T1[new_flagsize];
+                flagssize = new_flagsize;
             }
             else
             {
                 Array.Clear(flags, 0, new_flagsize);
             }
-            flagssize = new_flagsize;
 
             _w = (uint)w;
             _h = (uint)h;
@@ -6020,10 +6030,14 @@ namespace OpenJpeg.Internal
                 int flags_height = (h + 3) / 4;
 
                 if (flagssize > this.flagssize || flags == null)
+                {
                     flags = new T1[flagssize];
+                    this.flagssize = flagssize;
+                }
                 else
+                {
                     Array.Clear(flags, 0, flagssize);
-                this.flagssize = flagssize;
+                }
 
                 for (int x = 0, b = ((flags_height + 1) * flags_stride); x < flags_stride; ++x)
                 {

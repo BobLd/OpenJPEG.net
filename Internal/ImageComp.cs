@@ -33,6 +33,7 @@
 #endregion
 #region Using
 using System;
+using System.Buffers;
 using OPJ_UINT32 = System.UInt32;
 #endregion
 
@@ -101,7 +102,33 @@ namespace OpenJpeg.Internal
         /// <summary>
         /// Image component data
         /// </summary>
-        internal int[] data;
+        internal int[]? data;
+
+        /// <summary>
+        /// True when 'data' was rented from ArrayPool.Shared. Set when ownership of a
+        /// pooled buffer was transferred from a TcdTilecomp; the pooled buffer must be
+        /// returned via ReleaseData() before this ImageComp is discarded.
+        /// </summary>
+        internal bool dataIsPooled;
+
+        /// <summary>
+        /// Returns 'data' to ArrayPool (if pooled) and clears the field. Idempotent.
+        /// </summary>
+        internal void ReleaseData()
+        {
+            if (data is null)
+            {
+                return;
+            }
+
+            if (dataIsPooled)
+            {
+                Pools.Int.Return(data);
+                dataIsPooled = false;
+            }
+
+            data = null;
+        }
 
         /// <summary>
         /// Alpha channel

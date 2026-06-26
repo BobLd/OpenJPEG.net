@@ -9,4 +9,9 @@
 		<AssemblyOriginatorKeyFile>OpenJpeg.net.snk</AssemblyOriginatorKeyFile>
 	</PropertyGroup>
 
+	<!-- System.Buffers (ArrayPool) is in-box from netstandard2.1 / net6.0+; pull the package for older TFMs -->
+	<ItemGroup Condition="'$(TargetFramework)' == 'net462' Or '$(TargetFramework)' == 'net471' Or '$(TargetFramework)' == 'netstandard2.0'">
+		<PackageReference Include="System.Buffers" Version="4.5.1" />
+	</ItemGroup>
+
 </Project>
