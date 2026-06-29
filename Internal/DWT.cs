@@ -1336,7 +1336,7 @@ namespace OpenJpeg.Internal
             uint rh = (uint)(tr.y1 - tr.y0);
 
             uint w = (uint)(tilec.resolutions[tilec.minimum_num_resolutions -
-                                                               1].x1 -
+                                              1].x1 -
                             tilec.resolutions[tilec.minimum_num_resolutions - 1].x0);
 
             ulong h_mem_size;
@@ -1346,6 +1346,7 @@ namespace OpenJpeg.Internal
             {
                 return true;
             }
+
             ThreadPool.GetAvailableThreads(out num_threads, out _);
             num_threads = disable_multi_threading ? 1 : Math.Min(Environment.ProcessorCount, num_threads);
 
@@ -1355,135 +1356,170 @@ namespace OpenJpeg.Internal
             {
                 return false;
             }
+
             // We need PARALLEL_COLS_53 times the height of the array,
             // since for the vertical pass
             // we process PARALLEL_COLS_53 columns at a time
             h_mem_size *= PARALLEL_COLS_53;
-            h.mem = new int[h_mem_size];
+
+            // Scratch buffers are large (LOH) and were previously allocated fresh for
+            // every worker job, on every resolution level. Rent them from the shared
+            // pool instead. h_mem_size is constant for the whole call and the jobs of a
+            // pass are always joined (reset.WaitOne) before the next pass/level starts,
+            // so a single set of buffers can be safely reused throughout.
+            var pool = System.Buffers.ArrayPool<int>.Shared;
+            int mem_size = (int)h_mem_size;
+            h.mem = pool.Rent(mem_size);
             v.mem = h.mem;
+            int[][] job_mem = num_threads > 1 ? new int[num_threads][] : null;
 
-            using (var reset = new ManualResetEvent(false))
+            try
             {
-                while (--numres != 0)
+                using (var reset = new ManualResetEvent(false))
                 {
-                    int tiledp = 0;
-                    uint j;
-
-                    tr = tr_ar[++tr_pos];
-                    h.sn = (int)rw;
-                    v.sn = (int)rh;
-
-                    rw = (uint)(tr.x1 - tr.x0);
-                    rh = (uint)(tr.y1 - tr.y0);
-
-                    h.dn = (int)(rw - (uint)h.sn);
-                    h.cas = tr.x0 % 2;
-
-                    if (num_threads <= 1 || rh <= 1)
+                    while (--numres != 0)
                     {
-                        for (j = 0; j < rh; ++j)
+                        int tiledp = 0;
+                        uint j;
+
+                        tr = tr_ar[++tr_pos];
+                        h.sn = (int)rw;
+                        v.sn = (int)rh;
+
+                        rw = (uint)(tr.x1 - tr.x0);
+                        rh = (uint)(tr.y1 - tr.y0);
+
+                        h.dn = (int)(rw - (uint)h.sn);
+                        h.cas = tr.x0 % 2;
+
+                        if (num_threads <= 1 || rh <= 1)
                         {
-                            idwt53_h(h, tilec.data, tiledp + (int)(j * w));
-                        }
-                    }
-                    else
-                    {
-                        int num_jobs = num_threads;
-
-                        if (rh < num_jobs)
-                        {
-                            num_jobs = (int)rh;
-                        }
-
-                        uint step_j = (rh / (uint)num_jobs);
-                        
-                        reset.Reset();
-                        //Alternativly, we can set this to num_jobs and remove the Interlocked.Increment
-                        //and the Interlocked.Decrement after the for loop
-                        int n_thread_workers = 1;
-
-                        for (j = 0; j < num_jobs; j++)
-                        {
-                            var max_j = (j + 1U) * step_j; // this will overflow
-                            if (j == (num_jobs - 1)) //So we clamp max_j
-                                max_j = rh;
-                            var job = new decode_h_job(
-                                h.Clone(), rw, w, tilec.data, tiledp,
-                                j * step_j, max_j
-                            );
-
-                            job.h.mem = new int[h_mem_size];
-
-                            Interlocked.Increment(ref n_thread_workers);
-                            ThreadPool.QueueUserWorkItem((x) =>
+                            for (j = 0; j < rh; ++j)
                             {
-                                try { decode_h_func((decode_h_job)x); }
-                                finally
-                                {
-                                    if (Interlocked.Decrement(ref n_thread_workers) == 0)
-                                        reset.Set();
-                                }
-                            }, job);
+                                idwt53_h(h, tilec.data, tiledp + (int)(j * w));
+                            }
                         }
-                        if (Interlocked.Decrement(ref n_thread_workers) == 0)
-                            reset.Set();
-                        reset.WaitOne();
-                    }
-
-                    v.dn = (int)(rh - (uint)v.sn);
-                    v.cas = tr.y0 % 2;
- 
-                    if (num_threads <= 1 || rw <= 1)
-                    {
-                        for (j = 0; j + PARALLEL_COLS_53 <= rw; j += PARALLEL_COLS_53)
+                        else
                         {
-                            idwt53_v(v, tilec.data, tiledp + (int)j, (int)w, (int)PARALLEL_COLS_53);
-                        }
-                        if (j < rw)
-                            idwt53_v(v, tilec.data, tiledp + (int)j, (int)w, (int)(rw - j));
-                    }
-                    else
-                    {
-                        int num_jobs = num_threads;
+                            int num_jobs = num_threads;
 
-                        if (rw < num_jobs)
-                        {
-                            num_jobs = (int)rw;
-                        }
-
-                        uint step_j = (rw / (uint)num_jobs);
-
-                        reset.Reset();
-                        int n_thread_workers = 1;
-
-                        for (j = 0; j < num_jobs; j++)
-                        {
-                            var max_j = (j + 1U) * step_j; // this can overflow
-                            if (j == (num_jobs - 1))
-                                max_j = rw;
-                            var job = new decode_v_job(
-                                v.Clone(), rh, w, tilec.data, tiledp,
-                                j * step_j, max_j
-                            );
-                            job.v.mem = new int[h_mem_size];
-
-                            Interlocked.Increment(ref n_thread_workers);
-                            ThreadPool.QueueUserWorkItem((x) =>
+                            if (rh < num_jobs)
                             {
-                                try { decode_v_func((decode_v_job)x); }
-                                finally
+                                num_jobs = (int)rh;
+                            }
+
+                            uint step_j = (rh / (uint)num_jobs);
+
+                            reset.Reset();
+                            //Alternativly, we can set this to num_jobs and remove the Interlocked.Increment
+                            //and the Interlocked.Decrement after the for loop
+                            int n_thread_workers = 1;
+
+                            for (j = 0; j < num_jobs; j++)
+                            {
+                                var max_j = (j + 1U) * step_j; // this will overflow
+                                if (j == (num_jobs - 1)) //So we clamp max_j
+                                    max_j = rh;
+                                var job = new decode_h_job(
+                                    h.Clone(), rw, w, tilec.data, tiledp,
+                                    j * step_j, max_j
+                                );
+
+                                job.h.mem = job_mem[j] ?? (job_mem[j] = pool.Rent(mem_size));
+
+                                Interlocked.Increment(ref n_thread_workers);
+                                ThreadPool.QueueUserWorkItem((x) =>
                                 {
-                                    if (Interlocked.Decrement(ref n_thread_workers) == 0)
-                                        reset.Set();
-                                }
-                            }, job);
+                                    try
+                                    {
+                                        decode_h_func((decode_h_job)x);
+                                    }
+                                    finally
+                                    {
+                                        if (Interlocked.Decrement(ref n_thread_workers) == 0)
+                                            reset.Set();
+                                    }
+                                }, job);
+                            }
+
+                            if (Interlocked.Decrement(ref n_thread_workers) == 0)
+                                reset.Set();
+                            reset.WaitOne();
                         }
-                        if (Interlocked.Decrement(ref n_thread_workers) == 0)
-                            reset.Set();
-                        reset.WaitOne();
+
+                        v.dn = (int)(rh - (uint)v.sn);
+                        v.cas = tr.y0 % 2;
+
+                        if (num_threads <= 1 || rw <= 1)
+                        {
+                            for (j = 0; j + PARALLEL_COLS_53 <= rw; j += PARALLEL_COLS_53)
+                            {
+                                idwt53_v(v, tilec.data, tiledp + (int)j, (int)w, (int)PARALLEL_COLS_53);
+                            }
+
+                            if (j < rw)
+                                idwt53_v(v, tilec.data, tiledp + (int)j, (int)w, (int)(rw - j));
+                        }
+                        else
+                        {
+                            int num_jobs = num_threads;
+
+                            if (rw < num_jobs)
+                            {
+                                num_jobs = (int)rw;
+                            }
+
+                            uint step_j = (rw / (uint)num_jobs);
+
+                            reset.Reset();
+                            int n_thread_workers = 1;
+
+                            for (j = 0; j < num_jobs; j++)
+                            {
+                                var max_j = (j + 1U) * step_j; // this can overflow
+                                if (j == (num_jobs - 1))
+                                    max_j = rw;
+                                var job = new decode_v_job(
+                                    v.Clone(), rh, w, tilec.data, tiledp,
+                                    j * step_j, max_j
+                                );
+                                job.v.mem = job_mem[j] ?? (job_mem[j] = pool.Rent(mem_size));
+
+                                Interlocked.Increment(ref n_thread_workers);
+                                ThreadPool.QueueUserWorkItem((x) =>
+                                {
+                                    try
+                                    {
+                                        decode_v_func((decode_v_job)x);
+                                    }
+                                    finally
+                                    {
+                                        if (Interlocked.Decrement(ref n_thread_workers) == 0)
+                                            reset.Set();
+                                    }
+                                }, job);
+                            }
+
+                            if (Interlocked.Decrement(ref n_thread_workers) == 0)
+                                reset.Set();
+                            reset.WaitOne();
+                        }
                     }
                 }
             }
+            finally
+            {
+                pool.Return(h.mem);
+                if (job_mem != null)
+                {
+                    foreach (var m in job_mem)
+                    {
+                        if (m != null)
+                            pool.Return(m);
+                    }
+                }
+            }
+
             return true;
         }
 

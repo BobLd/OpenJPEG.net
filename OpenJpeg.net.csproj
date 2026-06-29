@@ -9,4 +9,10 @@
 		<AssemblyOriginatorKeyFile>OpenJpeg.net.snk</AssemblyOriginatorKeyFile>
 	</PropertyGroup>
 
+	<!-- System.Buffers (ArrayPool<T>) is built into netstandard2.1 and .NET Core+,
+	     but must be referenced explicitly on the older targets. -->
+	<ItemGroup Condition="'$(TargetFramework)' == 'netstandard2.0' Or '$(TargetFramework)' == 'net462' Or '$(TargetFramework)' == 'net471'">
+		<PackageReference Include="System.Buffers" Version="4.6.0" />
+	</ItemGroup>
+
 </Project>

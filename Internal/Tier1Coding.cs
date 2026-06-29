@@ -88,11 +88,15 @@ namespace OpenJpeg.Internal
         uint _h;
         int datasize
         {
+            // Reports the capacity of the backing array. The buffer is reused across
+            // code-blocks (see the per-thread handle in ThreadWorker), so it may be
+            // larger than the size requested for the current block; only a buffer that
+            // is too small indicates a bug.
             get { return _data != null ? _data.Length : 0; }
             set
             {
-                if (value != datasize)
-                    throw new NotImplementedException("Datasize different from _data.Length");
+                if (_data == null || value > _data.Length)
+                    throw new NotImplementedException("Datasize larger than _data.Length");
             }
         }
         int flagssize
@@ -100,8 +104,8 @@ namespace OpenJpeg.Internal
             get { return flags != null ? flags.Length : 0; }
             set
             {
-                if (value != flagssize)
-                    throw new NotImplementedException("Flagsize different from flags.Length");
+                if (flags == null || value > flags.Length)
+                    throw new NotImplementedException("Flagsize larger than flags.Length");
             }
         }
 
@@ -114,6 +118,18 @@ namespace OpenJpeg.Internal
 		    T1.SIG_W, T1.SIG_W|T1.SGN_W,
 		    T1.SIG_N, T1.SIG_N|T1.SGN_N
 	    };
+
+        /// <summary>
+        /// Per-thread reusable decode handle. A new Tier1Coding (and its data/flags
+        /// buffers) used to be allocated for every single code-block; reusing one
+        /// instance per worker thread lets allocate_buffers' grow-and-clear logic kick
+        /// in so those buffers are allocated once and reused. This mirrors how the
+        /// original OpenJPEG pools opj_t1_t handles per thread. The held buffers are
+        /// small (a code-block is at most 4096 samples) and bounded by the number of
+        /// thread-pool threads, so the retained memory is negligible.
+        /// </summary>
+        [ThreadStatic]
+        static Tier1Coding _decodeHandle;
 
         // The 3 variables below are only used by the decoder
 
@@ -135,8 +151,8 @@ namespace OpenJpeg.Internal
             get { return cblkdatabuffer != null ? (uint)cblkdatabuffer.Length : 0; }
             set
             {
-                if (value != cblkdatabuffersize)
-                    throw new NotImplementedException("cblkdatabuffersize != cblkdatabuffer.Length");
+                if (cblkdatabuffer == null || value > cblkdatabuffer.Length)
+                    throw new NotImplementedException("cblkdatabuffersize larger than cblkdatabuffer.Length");
             }
         }
 
@@ -1411,15 +1427,11 @@ namespace OpenJpeg.Internal
             }
 
             //C#
-            //It's not recommended to use thread local storage on the
-            //generic threadpool. This because you need to remove the
-            //stored objects to avoid a memory leak... this needs some
-            //thinking
-            var t1 = new Tier1Coding();
-            //Perhaps have a syncronized linked list over threadlocals,
-            //hmm. Can you call threadlocal.remove from antoher thread?
-            //But, I belive there's a low chance I'll see a threadpool
-            //thread again, so this optimalization is probably pointless
+            //Reuse one Tier1Coding instance per worker thread. allocate_buffers grows
+            //and clears the data/flags buffers as needed, so reusing the handle reuses
+            //those buffers instead of allocating a fresh set for every code-block. The
+            //retained state is tiny and bounded by the thread-pool size.
+            var t1 = _decodeHandle ??= new Tier1Coding();
 
             t1.mustuse_cblkdatabuffer = job.mustuse_cblkdatabuffer;
 
